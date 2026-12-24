@@ -16,7 +16,6 @@
     "protected_files": "wrangler.toml wrangler.prod.toml",
     "max_deleted": 50,
     "max_delete_pct": 30,
-    "ci_gate": true,
     "follow_rename": false,
     "skip": false,
     "enabled": true

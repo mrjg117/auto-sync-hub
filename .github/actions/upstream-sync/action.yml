@@ -32,10 +32,6 @@ inputs:
     description: 单次允许删除的最大百分比
     required: false
     default: "30"
-  ci-gate:
-    description: 是否检查上游候选提交 CI（仅拦截明确失败；无记录或读取失败均放行）
-    required: false
-    default: "true"
   follow-rename:
     description: 上游改名时自动跟随（用新 full_name 同步并回写 projects.json）；默认关闭，仅提示
     required: false
@@ -44,7 +40,7 @@ inputs:
     description: 用于推送到目标 fork 的 classic PAT（public_repo + workflow，私有仓库另加 repo）
     required: true
   read-token:
-    description: 读取上游公开仓库状态与 check-runs 的 token
+    description: 读取上游公开仓库状态的 token
     required: true
 
 runs:
@@ -71,13 +67,12 @@ runs:
         git remote add upstream "https://github.com/${UPSTREAM}.git"
         git fetch --no-tags --quiet upstream || echo "upstream fetch failed"
 
-    - name: 上游状态与 CI 门禁
+    - name: 上游状态检查
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.read-token }}
         UPSTREAM: ${{ inputs.upstream }}
         BRANCH_INPUT: ${{ inputs.branch }}
-        CI_GATE: ${{ inputs.ci-gate }}
         FOLLOW_RENAME: ${{ inputs.follow-rename }}
         FORK: ${{ inputs.fork }}
       run: |
@@ -135,23 +130,8 @@ runs:
           skip "fork 已包含上游最新提交 ${CANDIDATE:0:7}，无需同步。"
         fi
 
-        # CI 仅用于发现明确失败；无记录或读取失败都放行，不阻断同步
-        if [ "$CI_GATE" = "true" ]; then
-          if ! gh api "repos/${EFFECTIVE}/commits/${CANDIDATE}/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json" 2> "$RUNNER_TEMP/ci.err"; then
-            echo "注意：无法读取上游 CI（API 失败），跳过 CI 检查，继续同步。"
-          else
-            COUNT=$(jq -r '.total_count // 0' "$RUNNER_TEMP/checks.json")
-            if [ "$COUNT" -eq 0 ]; then
-              echo "注意：上游该提交没有 CI 检查记录，跳过 CI 检查，继续同步。"
-            else
-              BAD=$(jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "error" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .name] | join(", ")' "$RUNNER_TEMP/checks.json")
-              [ -z "$BAD" ] || skip "上游当前版本 CI 明确失败：$BAD。"
-            fi
-          fi
-        fi
-
         echo "SYNC_RESULT=ok" >> "$GITHUB_ENV"
-        echo "门禁通过：$CANDIDATE（分支 $UB）"
+        echo "检查通过：$CANDIDATE（分支 $UB）"
 
     - name: 内容检查
       if: env.SYNC_RESULT == 'ok'
