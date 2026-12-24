@@ -97,13 +97,13 @@ runs:
           exit 1
         }
 
-        if ! gh api "repos/${UPSTREAM}" > repo.json 2>repo.err; then
-          if grep -Eq 'HTTP 404|Not Found' repo.err; then
+        if ! gh api "repos/${UPSTREAM}" > "$RUNNER_TEMP/repo.json" 2> "$RUNNER_TEMP/repo.err"; then
+          if grep -Eq 'HTTP 404|Not Found' "$RUNNER_TEMP/repo.err"; then
             skip "上游仓库已删除、转为私有或改名（API 404），未修改任何文件。"
           fi
           fail "无法读取上游仓库状态（API 失败），未修改任何文件。"
         fi
-        FULL=$(jq -r '.full_name' repo.json)
+        FULL=$(jq -r '.full_name' "$RUNNER_TEMP/repo.json")
         if [ "${FULL,,}" != "${UPSTREAM,,}" ] && [ "$FOLLOW_RENAME" != "true" ]; then
           skip "上游仓库已改名（full_name=$FULL）。如需自动跟随请在配置中设 follow_rename=true。"
         fi
@@ -118,12 +118,12 @@ runs:
         fi
         echo "SYNC_EFFECTIVE_UPSTREAM=$EFFECTIVE" >> "$GITHUB_ENV"
         # 归档只提示不跳过：归档仓库仍可 fetch，最后一个提交仍需同步
-        [ "$(jq -r '.archived' repo.json)" = "false" ] || echo "注意：上游仓库已归档（只读），继续检查更新。"
+        [ "$(jq -r '.archived' "$RUNNER_TEMP/repo.json")" = "false" ] || echo "注意：上游仓库已归档（只读），继续检查更新。"
         # 禁用表示 git 访问受限，无法同步
-        [ "$(jq -r '.disabled' repo.json)" = "false" ] || skip "上游仓库已被禁用（git 访问受限），跳过。"
+        [ "$(jq -r '.disabled' "$RUNNER_TEMP/repo.json")" = "false" ] || skip "上游仓库已被禁用（git 访问受限），跳过。"
 
         UB="$BRANCH_INPUT"
-        [ -n "$UB" ] || UB=$(jq -r '.default_branch // empty' repo.json)
+        [ -n "$UB" ] || UB=$(jq -r '.default_branch // empty' "$RUNNER_TEMP/repo.json")
         [ -n "$UB" ] || fail "无法确定上游默认分支"
         CANDIDATE=$(git rev-parse "refs/remotes/upstream/${UB}" 2>/dev/null || true)
         [ -n "$CANDIDATE" ] || fail "无法解析上游 HEAD（${UB}）"
@@ -137,14 +137,14 @@ runs:
 
         # CI 仅用于发现明确失败；无记录或读取失败都放行，不阻断同步
         if [ "$CI_GATE" = "true" ]; then
-          if ! gh api "repos/${EFFECTIVE}/commits/${CANDIDATE}/check-runs?per_page=100" > checks.json 2>ci.err; then
+          if ! gh api "repos/${EFFECTIVE}/commits/${CANDIDATE}/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json" 2> "$RUNNER_TEMP/ci.err"; then
             echo "注意：无法读取上游 CI（API 失败），跳过 CI 检查，继续同步。"
           else
-            COUNT=$(jq -r '.total_count // 0' checks.json)
+            COUNT=$(jq -r '.total_count // 0' "$RUNNER_TEMP/checks.json")
             if [ "$COUNT" -eq 0 ]; then
               echo "注意：上游该提交没有 CI 检查记录，跳过 CI 检查，继续同步。"
             else
-              BAD=$(jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "error" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .name] | join(", ")' checks.json)
+              BAD=$(jq -r '[.check_runs[] | select(.conclusion == "failure" or .conclusion == "error" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "startup_failure") | .name] | join(", ")' "$RUNNER_TEMP/checks.json")
               [ -z "$BAD" ] || skip "上游当前版本 CI 明确失败：$BAD。"
             fi
           fi
