@@ -1,5 +1,5 @@
 name: Upstream sync
-description: 检查上游健康状态并自动更新 fork（ff 优先，冲突即停）
+description: 检查上游健康状态并自动更新 fork（目标仓库零私有文件，ff 优先，纯同步噪音自动清零，冲突即停）
 
 inputs:
   fork:
@@ -80,7 +80,6 @@ runs:
         CI_GATE: ${{ inputs.ci-gate }}
         FOLLOW_RENAME: ${{ inputs.follow-rename }}
         FORK: ${{ inputs.fork }}
-        STATE_FILE: .github/upstream-sync-state
       run: |
         set -uo pipefail
         cd "$SYNC_REPO"
@@ -136,11 +135,6 @@ runs:
           skip "fork 已包含上游最新提交 ${CANDIDATE:0:7}，无需同步。"
         fi
 
-        LAST_SHA=$(sed -n 's/^sha=//p' "$STATE_FILE" 2>/dev/null || true)
-        if [ -n "$LAST_SHA" ] && ! git merge-base --is-ancestor "$LAST_SHA" "$CANDIDATE" 2>/dev/null; then
-          fail "上游历史被改写（上次同步点 ${LAST_SHA:0:7} 不在当前历史）"
-        fi
-
         # CI 仅用于发现明确失败；无记录或读取失败都放行，不阻断同步
         if [ "$CI_GATE" = "true" ]; then
           if ! gh api "repos/${EFFECTIVE}/commits/${CANDIDATE}/check-runs?per_page=100" > checks.json 2>ci.err; then
@@ -157,8 +151,6 @@ runs:
         fi
 
         echo "SYNC_RESULT=ok" >> "$GITHUB_ENV"
-        echo "SYNC_CANDIDATE=$CANDIDATE" >> "$GITHUB_ENV"
-        echo "SYNC_LAST_SHA=$LAST_SHA" >> "$GITHUB_ENV"
         echo "门禁通过：$CANDIDATE（分支 $UB）"
 
     - name: 内容检查
@@ -168,7 +160,6 @@ runs:
         KEY_FILES: ${{ inputs.key-files }}
         MAX_DELETED: ${{ inputs.max-deleted }}
         MAX_DELETE_PCT: ${{ inputs.max-delete-pct }}
-        STATE_FILE: .github/upstream-sync-state
         FORK: ${{ inputs.fork }}
       run: |
         set -euo pipefail
@@ -186,28 +177,28 @@ runs:
             [ "$SZ" -gt 0 ] || err "关键文件 $f 为空"
           done
         fi
+        # 以 fork 当前 HEAD 为基线（不落任何状态文件到目标仓库）
+        BASE_TOTAL=$(git ls-tree -r --name-only HEAD | wc -l | tr -d ' ')
+        BASE_BYTES=$(git ls-tree -r -l HEAD | awk '$2=="blob"{s+=$4} END{print s+0}')
         TOTAL=$(git ls-tree -r --name-only "$SYNC_CANDIDATE" | wc -l | tr -d ' ')
         BYTES=$(git ls-tree -r -l "$SYNC_CANDIDATE" | awk '$2=="blob"{s+=$4} END{print s+0}')
         [ "$TOTAL" -gt 0 ] || err "候选树文件数为 0"
-        BASE="${SYNC_LAST_SHA:-HEAD}"
-        DELETED=$(git diff --name-status "$BASE..$SYNC_CANDIDATE" | grep -c '^D' || true)
-        LAST_COUNT=$(sed -n 's/^files=//p' "$STATE_FILE" 2>/dev/null || true)
-        LAST_BYTES=$(sed -n 's/^bytes=//p' "$STATE_FILE" 2>/dev/null || true)
-        echo "文件 $TOTAL 个 / $BYTES 字节，删除 $DELETED"
+        DELETED=$(git diff --name-status "HEAD..${SYNC_CANDIDATE}" | grep -c '^D' || true)
+        echo "基线 $BASE_TOTAL 个 / $BASE_BYTES 字节 → 候选 $TOTAL 个 / $BYTES 字节，删除 $DELETED"
 
         [ "$DELETED" -le "$MAX_DELETED" ] || err "删除 $DELETED 个文件，超过 $MAX_DELETED"
-        if [ -n "$LAST_COUNT" ] && [ "$LAST_COUNT" -gt 0 ]; then
-          [ $((TOTAL * 2)) -ge "$LAST_COUNT" ] || err "文件数腰斩 $LAST_COUNT → $TOTAL"
-          PCT=$((DELETED * 100 / LAST_COUNT))
+        if [ "$BASE_TOTAL" -gt 0 ]; then
+          [ $((TOTAL * 2)) -ge "$BASE_TOTAL" ] || err "文件数腰斩 $BASE_TOTAL → $TOTAL"
+          PCT=$((DELETED * 100 / BASE_TOTAL))
           [ "$PCT" -le "$MAX_DELETE_PCT" ] || err "删除比例 ${PCT}% 超过 ${MAX_DELETE_PCT}%"
         fi
-        if [ -n "$LAST_BYTES" ] && [ "$LAST_BYTES" -gt 0 ]; then
-          [ $((BYTES * 2)) -ge "$LAST_BYTES" ] || err "内容腰斩 $LAST_BYTES → $BYTES 字节"
+        if [ "$BASE_BYTES" -gt 0 ]; then
+          [ $((BYTES * 2)) -ge "$BASE_BYTES" ] || err "内容腰斩 $BASE_BYTES → $BYTES 字节"
         fi
         echo "SYNC_TOTAL=$TOTAL" >> "$GITHUB_ENV"
         echo "SYNC_BYTES=$BYTES" >> "$GITHUB_ENV"
 
-    - name: 试合并检测冲突
+    - name: 判定同步模式与冲突检查
       if: env.SYNC_RESULT == 'ok'
       shell: bash
       env:
@@ -226,6 +217,24 @@ runs:
           echo "SYNC_MODE=ff" >> "$GITHUB_ENV"
           exit 0
         fi
+
+        # 纯同步噪音判定：fork 独有提交全部是旧同步器产生的 auto-sync 提交，
+        # 且除遗留的 .github/upstream-sync-state 外与上游候选内容完全一致。
+        # 满足则可安全 force-reset 到上游 HEAD，一次清掉历史污染与状态文件。
+        CLEAN=1
+        for c in $(git rev-list "refs/remotes/upstream/${SYNC_BRANCH}..HEAD"); do
+          MSG=$(git log -1 --format=%s "$c")
+          [[ "$MSG" == chore:\ auto-sync\ from\ * ]] || { CLEAN=0; break; }
+        done
+        if [ "$CLEAN" -eq 1 ]; then
+          DIFF=$(git diff --name-only "$SYNC_CANDIDATE" HEAD -- . ':(exclude).github/upstream-sync-state')
+          [ -z "$DIFF" ] || CLEAN=0
+        fi
+        if [ "$CLEAN" -eq 1 ]; then
+          echo "SYNC_MODE=reset" >> "$GITHUB_ENV"
+          exit 0
+        fi
+
         git merge --no-commit --no-ff "$SYNC_CANDIDATE" >/dev/null 2>&1 || true
         # 受保护文件强制恢复 fork 原始版本（顺带消解这些文件的冲突）
         for f in $PROTECTED_FILES; do
@@ -238,7 +247,7 @@ runs:
         [ -z "$CONFLICTS" ] || err "合并冲突：$CONFLICTS，未推送"
         echo "SYNC_MODE=merge" >> "$GITHUB_ENV"
 
-    - name: 合并、记录状态并推送
+    - name: 对齐并推送
       if: env.SYNC_RESULT == 'ok'
       shell: bash
       env:
@@ -246,7 +255,6 @@ runs:
         UPSTREAM: ${{ inputs.upstream }}
         FORK: ${{ inputs.fork }}
         PROTECTED_FILES: ${{ inputs.protected-files }}
-        STATE_FILE: .github/upstream-sync-state
       run: |
         set -euo pipefail
         err() {
@@ -256,15 +264,21 @@ runs:
           exit 1
         }
         cd "$SYNC_REPO"
-        mkdir -p "$(dirname "$STATE_FILE")"
+        PUSH_URL="https://x-access-token:${TOKEN}@github.com/${FORK}.git"
+        REF="refs/heads/${SYNC_FORK_BRANCH}"
+
         if [ "$SYNC_MODE" = "ff" ]; then
           git merge --ff-only "$SYNC_CANDIDATE"
+        elif [ "$SYNC_MODE" = "reset" ]; then
+          git reset --hard "$SYNC_CANDIDATE"
+          git push --force-with-lease="${REF}:${SYNC_FORK_HEAD}" "$PUSH_URL" "HEAD:${REF}" \
+            || err "推送到 fork 失败（请检查 PAT 权限或远端并发变更）"
+          echo "SYNC_DETAIL=已对齐上游 ${SYNC_CANDIDATE:0:7}（reset，清除历史同步噪音）" >> "$GITHUB_ENV"
+          echo "- ${FORK}：完成 — 已对齐上游 ${SYNC_CANDIDATE:0:7}（reset，清除历史同步噪音）" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
         else
           git merge --no-commit --no-ff "$SYNC_CANDIDATE"
-        fi
-        # 受保护文件恢复为 fork 原始版本（仅 merge 模式；ff 表示 fork 无本地改动，直接跟随上游）
-        KEPT=""
-        if [ "$SYNC_MODE" != "ff" ]; then
+          KEPT=""
           for f in $PROTECTED_FILES; do
             if git cat-file -e "${SYNC_FORK_HEAD}:${f}" 2>/dev/null; then
               git checkout "$SYNC_FORK_HEAD" -- "$f" 2>/dev/null || true
@@ -272,14 +286,11 @@ runs:
               echo "已保留本地配置：$f"
             fi
           done
+          git add -A
+          [ -n "$KEPT" ] && echo "已保留本地配置：${KEPT}" >> "$GITHUB_ENV"
+          git commit -m "chore: sync upstream ${UPSTREAM}@${SYNC_CANDIDATE:0:7}" || echo "无改动，跳过 commit"
         fi
-        printf 'sha=%s\nfiles=%s\nbytes=%s\n' "$SYNC_CANDIDATE" "$SYNC_TOTAL" "$SYNC_BYTES" > "$STATE_FILE"
-        git add -A
-        MSG="chore: auto-sync from ${UPSTREAM}@${SYNC_CANDIDATE:0:7}"
-        git commit -m "$MSG" || echo "无改动，跳过 commit"
-        git push "https://x-access-token:${TOKEN}@github.com/${FORK}.git" "HEAD:refs/heads/${SYNC_FORK_BRANCH}" || err "推送到 fork 失败（请检查 PAT 权限）"
-        # 供 hub 层写日志使用的结构化结果
-        EXTRA=""
-        [ -n "$KEPT" ] && EXTRA="，保留本地配置${KEPT}"
-        echo "SYNC_DETAIL=已同步上游提交 ${SYNC_CANDIDATE:0:7}（${SYNC_MODE} 合并，文件 ${SYNC_TOTAL} 个 / ${SYNC_BYTES} 字节${EXTRA}）" >> "$GITHUB_ENV"
-        echo "- ${FORK}：完成 — 已同步上游提交 ${SYNC_CANDIDATE:0:7}（${SYNC_MODE} 合并，文件 ${SYNC_TOTAL} 个 / ${SYNC_BYTES} 字节${EXTRA}）" >> "$GITHUB_STEP_SUMMARY"
+
+        git push "$PUSH_URL" "HEAD:${REF}" || err "推送到 fork 失败（请检查 PAT 权限）"
+        echo "SYNC_DETAIL=已同步上游提交 ${SYNC_CANDIDATE:0:7}（${SYNC_MODE}，文件 ${SYNC_TOTAL} 个 / ${SYNC_BYTES} 字节）" >> "$GITHUB_ENV"
+        echo "- ${FORK}：完成 — 已同步上游提交 ${SYNC_CANDIDATE:0:7}（${SYNC_MODE}，文件 ${SYNC_TOTAL} 个 / ${SYNC_BYTES} 字节）" >> "$GITHUB_STEP_SUMMARY"
