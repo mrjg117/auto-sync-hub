@@ -38,6 +38,10 @@
       "upstream": "576576/FlCroc"
     },
     {
+      "fork": "mrjg117/K-UI-workers",
+      "upstream": "a6216abcd/K-UI-workers"
+    },
+    {
       "fork": "mrjg117/Steamless",
       "upstream": "atom0s/Steamless"
     },
