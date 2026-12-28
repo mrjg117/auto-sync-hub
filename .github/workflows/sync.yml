@@ -87,7 +87,6 @@ jobs:
                   fork_branch: (.fork_branch // ""),
                   key_files: (.key_files // ""),
                   protected_files: (.protected_files // ""),
-                  max_deleted: (.max_deleted // 50),
                   max_delete_pct: (.max_delete_pct // 30),
                   follow_rename: (.follow_rename // false)
                 }
@@ -109,6 +108,7 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: 执行同步
+        id: sync
         uses: ./.github/actions/upstream-sync
         with:
           fork: ${{ matrix.fork }}
@@ -117,7 +117,6 @@ jobs:
           fork-branch: ${{ matrix.fork_branch }}
           key-files: ${{ matrix.key_files }}
           protected-files: ${{ matrix.protected_files }}
-          max-deleted: ${{ matrix.max_deleted }}
           max-delete-pct: ${{ matrix.max_delete_pct }}
           follow-rename: ${{ matrix.follow_rename }}
           token: ${{ secrets.SYNC_PAT }}
@@ -161,3 +160,50 @@ jobs:
             sleep 2
           done
           echo "::warning::${FORK}: 改名回写失败"
+
+      - name: 记录同步日志
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ matrix.fork }}
+          STEP_OUTCOME: ${{ steps.sync.outcome }}
+        run: |
+          set -uo pipefail
+          RESULT="${SYNC_RESULT:-unknown}"
+          if [ "$STEP_OUTCOME" != "success" ] && [ "$RESULT" = "ok" ]; then
+            RESULT="error"
+          fi
+          case "$RESULT" in
+            ok) LABEL="完成" ;;
+            skip) LABEL="跳过" ;;
+            error) LABEL="错误" ;;
+            *) LABEL="未知" ;;
+          esac
+          DETAIL="${SYNC_DETAIL:-${SYNC_ERROR:-无详情}}"
+          DETAIL="${DETAIL//$'\n'/ }"
+          LINE="$(date -u +'%Y-%m-%dT%H:%M:%SZ') | ${LABEL} | ${FORK} | ${DETAIL}"
+          LOG_PATH="logs/sync.log"
+
+          for i in $(seq 1 20); do
+            GOT=$(gh api "repos/${GITHUB_REPOSITORY}/contents/${LOG_PATH}?ref=main" 2>/dev/null) || GOT=""
+            SHA=""
+            OLD=""
+            if [ -n "$GOT" ]; then
+              SHA=$(printf '%s' "$GOT" | jq -r '.sha // empty')
+              OLD=$(printf '%s' "$GOT" | jq -r '.content // empty' | base64 -d 2>/dev/null || true)
+            fi
+            if [ -n "$OLD" ]; then
+              NEW=$(printf '%s\n%s\n' "${OLD%$'\n'}" "$LINE" | tail -n 2000)
+            else
+              NEW=$(printf '%s\n' "$LINE")
+            fi
+            ARGS=(-X PUT "repos/${GITHUB_REPOSITORY}/contents/${LOG_PATH}" \
+              -f message="log: ${FORK} (${LABEL})" \
+              -f content="$(printf '%s' "$NEW" | base64 -w0)" -f branch=main)
+            [ -n "$SHA" ] && ARGS+=(-f sha="$SHA")
+            if gh api "${ARGS[@]}" >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep $((RANDOM % 3 + 1))
+          done
+          echo "::warning::${FORK}: 同步日志写入失败"
