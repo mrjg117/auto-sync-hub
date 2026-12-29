@@ -88,7 +88,7 @@ jobs:
                   key_files: (.key_files // ""),
                   protected_files: (.protected_files // ""),
                   max_delete_pct: (.max_delete_pct // 30),
-                  follow_rename: (.follow_rename // false)
+                  follow_rename: (.follow_rename // true)
                 }
             ] | {include: .}
           ' <<< '{}')

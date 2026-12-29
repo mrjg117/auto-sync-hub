@@ -29,9 +29,9 @@ inputs:
     required: false
     default: "30"
   follow-rename:
-    description: 上游改名时自动跟随（用新 full_name 同步并回写 projects.json）；默认关闭，仅提示
+    description: 上游改名时自动跟随（用新 full_name 同步并回写 projects.json）
     required: false
-    default: "false"
+    default: "true"
   token:
     description: 用于推送到目标 fork 的 classic PAT（public_repo + workflow，私有仓库另加 repo）
     required: true
