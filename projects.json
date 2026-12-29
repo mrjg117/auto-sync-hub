@@ -21,20 +21,8 @@
   },
   "projects": [
     {
-      "fork": "mrjg117/2s-ui",
-      "upstream": "shenaba/2s-ui"
-    },
-    {
       "fork": "mrjg117/7-Zip-zstd",
       "upstream": "mcmilk/7-Zip-zstd"
-    },
-    {
-      "fork": "mrjg117/Feishu-OIDC-Workers",
-      "upstream": "BrandonStudio/Feishu-OIDC-Workers"
-    },
-    {
-      "fork": "mrjg117/FlCroc",
-      "upstream": "576576/FlCroc"
     },
     {
       "fork": "mrjg117/K-UI-workers",
@@ -43,6 +31,10 @@
     {
       "fork": "mrjg117/Steamless",
       "upstream": "atom0s/Steamless"
+    },
+    {
+      "fork": "mrjg117/agentos",
+      "upstream": "rivet-dev/agentos"
     },
     {
       "fork": "mrjg117/d1-manager",
@@ -55,10 +47,6 @@
     {
       "fork": "mrjg117/nodewarden",
       "upstream": "shuaiplus/nodewarden"
-    },
-    {
-      "fork": "mrjg117/s-ui",
-      "upstream": "alireza0/s-ui"
     },
     {
       "fork": "mrjg117/unsteam",
